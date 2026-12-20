@@ -71,8 +71,8 @@ function Https-Evidence([string]$url) {
     if (Test-Path $LogFile) { Get-Content $LogFile -Tail 15 | Where-Object { $_ -match '\[fail\]|\[verify\]|cannot' } | ForEach-Object { Write-Host "engine: $_" } }
     $h = ([uri]$url).Host
     Write-Host "direct http://$h/ (not intercepted): $(& curl.exe -sS -o NUL -w '%{http_code}' --max-time 10 "http://$h/" 2>&1)"
-    $own = @(Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -ge 45000 -and $_.LocalPort -le 45999 })
-    Write-Host "engine ports 45000-45999 in use: $($own.Count) ($(@($own | Where-Object State -eq 'TimeWait').Count) in TIME_WAIT)"
+    $own = @(Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $_.LocalPort -ge 40000 -and $_.LocalPort -le 48999 })
+    Write-Host "engine ports 40000-48999 in use: $($own.Count) ($(@($own | Where-Object State -eq 'TimeWait').Count) in TIME_WAIT)"
     Write-Host "service: $((Get-Service $script:Service -ErrorAction SilentlyContinue).Status)"
 }
 function Check-Https([string]$url, [string]$what) {

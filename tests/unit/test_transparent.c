@@ -325,6 +325,67 @@ static void	test_cooldown_is_direct_once(void)
 	assert(tp_plan_source(&p) == TP_SRC_COOLDOWN);
 }
 
+/* A plain TLSREC that stopped working where TLSREC_SPLIT works: stale
+ * per-host TLSREC decisions go straight to the split variant. */
+static void	test_split_needed(void)
+{
+	t_tp_plan	p;
+
+	tp_plan_init(&p);
+	p.has_host = 1;
+	p.has_cached = 1;
+	p.cached = step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC);
+	p.split_needed = 1;
+	expect_attempt(&p, TP_TARGET_ORIGINAL, STRATEGY_TLSREC_SPLIT);
+	/* a listed host with nothing cached: split first too */
+	tp_plan_init(&p);
+	p.has_host = 1;
+	p.listed = 1;
+	p.split_needed = 1;
+	expect_attempt(&p, TP_TARGET_ORIGINAL, STRATEGY_TLSREC_SPLIT);
+	/* the upgrade signal: TLSREC timed out, then TLSREC_SPLIT worked */
+	tp_plan_init(&p);
+	p.has_host = 1;
+	tp_plan_record(&p, step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC),
+		TP_RES_TIMEOUT);
+	assert(tp_plan_split_upgrade(&p,
+			step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC_SPLIT)));
+	assert(!tp_plan_split_upgrade(&p,
+			step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC)));
+	assert(!tp_plan_split_upgrade(&p,
+			step(TP_TARGET_TRUSTED, STRATEGY_TLSREC_SPLIT)));
+	/* not when TLSREC never even connected */
+	tp_plan_init(&p);
+	p.has_host = 1;
+	tp_plan_record(&p, step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC),
+		TP_RES_CONNECT_FAIL);
+	assert(!tp_plan_split_upgrade(&p,
+			step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC_SPLIT)));
+}
+
+/* A DPI-like failure's cooldown retries bypassed, not DIRECT. */
+static void	test_cooldown_bypass(void)
+{
+	t_tp_plan	p;
+
+	tp_plan_init(&p);
+	p.has_host = 1;
+	p.in_cooldown = 1;
+	p.cooldown_bypass = 1;
+	expect_attempt(&p, TP_TARGET_ORIGINAL, STRATEGY_TLSREC);
+	tp_plan_record(&p, step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC),
+		TP_RES_TIMEOUT);
+	expect(&p, TP_NEXT_DONE);
+	/* dpi-like: anything past TCP connect */
+	tp_plan_init(&p);
+	tp_plan_record(&p, step(TP_TARGET_ORIGINAL, STRATEGY_PASS),
+		TP_RES_CONNECT_FAIL);
+	assert(!tp_plan_dpi_like(&p));
+	tp_plan_record(&p, step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC),
+		TP_RES_RESET);
+	assert(tp_plan_dpi_like(&p));
+}
+
 /* ---- decisions ---- */
 
 static void	test_direct_never_stored(void)
@@ -411,15 +472,34 @@ static void	test_failure_cooldown(void)
 	tp_decisions_init(&d);
 	tp_decision_success(&d, "b.example", FP, 4, NOW,
 		step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC));
-	tp_decision_failure(&d, "b.example", FP, 4, NOW);
+	tp_decision_failure(&d, "b.example", FP, 4, NOW, 1);
 	assert(tp_decision_lookup(&d, "b.example", FP, 4, NOW) == NULL);
 	assert(tp_in_cooldown(&d, "b.example", NOW + 1));
 	assert(!tp_in_cooldown(&d, "b.example", NOW + TP_COOLDOWN_SECONDS));
 	assert(!tp_in_cooldown(&d, "c.example", NOW));
-	tp_decision_failure(&d, "b.example", FP, 4, NOW);
+	tp_decision_failure(&d, "b.example", FP, 4, NOW, 1);
 	tp_decision_success(&d, "b.example", FP, 4, NOW + 2,
 		step(TP_TARGET_ORIGINAL, STRATEGY_PASS));
 	assert(!tp_in_cooldown(&d, "b.example", NOW + 3));
+	tp_decisions_free(&d);
+}
+
+/* Unreachable (not DPI): the decision survives, the cooldown is DIRECT. */
+static void	test_failure_unreachable_keeps_decision(void)
+{
+	t_tp_decisions	d;
+
+	tp_decisions_init(&d);
+	tp_decision_success(&d, "k.example", FP, 4, NOW,
+		step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC_SPLIT));
+	tp_decision_failure(&d, "k.example", FP, 4, NOW, 0);
+	assert(tp_decision_lookup(&d, "k.example", FP, 4, NOW) != NULL);
+	assert(tp_in_cooldown(&d, "k.example", NOW + 1));
+	assert(!tp_cooldown_bypass(&d, "k.example", NOW + 1));
+	tp_decision_failure(&d, "k.example", FP, 4, NOW, 1);
+	assert(tp_decision_lookup(&d, "k.example", FP, 4, NOW) == NULL);
+	assert(tp_cooldown_bypass(&d, "k.example", NOW + 1));
+	assert(!tp_cooldown_bypass(&d, "k.example", NOW + TP_COOLDOWN_SECONDS));
 	tp_decisions_free(&d);
 }
 
@@ -440,7 +520,7 @@ static void	test_direct_bad_marks(void)
 	/* a network change forgets marks and cooldowns, keeps decisions */
 	tp_decision_success(&d, "keep.example", FP, 4, NOW,
 		step(TP_TARGET_ORIGINAL, STRATEGY_TLSREC));
-	tp_decision_failure(&d, "cool.example", FP, 4, NOW);
+	tp_decision_failure(&d, "cool.example", FP, 4, NOW, 1);
 	tp_decisions_network_changed(&d);
 	assert(!tp_direct_bad(&d, "discord.com", FP, 4, NOW + 1));
 	assert(!tp_in_cooldown(&d, "cool.example", NOW + 1));
@@ -676,11 +756,14 @@ int	main(void)
 	test_cached_trusted_normalizes();
 	test_manual_overrides();
 	test_cooldown_is_direct_once();
+	test_split_needed();
+	test_cooldown_bypass();
 	test_direct_never_stored();
 	test_decision_scope_and_expiry();
 	test_direct_success_drops_decision();
 	test_refresh_is_throttled();
 	test_failure_cooldown();
+	test_failure_unreachable_keeps_decision();
 	test_direct_bad_marks();
 	test_persistence_roundtrip();
 	test_bounded_growth();

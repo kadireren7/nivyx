@@ -310,7 +310,10 @@ static void	fill_plan(t_conn *c, int64_t now)
 		c->plan.has_cached = 1;
 		c->plan.cached = d->step;
 	}
+	c->plan.split_needed = g_tpd.split_since != 0
+		&& (d == NULL || d->validated_at < g_tpd.split_since);
 	c->plan.in_cooldown = tp_in_cooldown(&g_tpd.dec, c->host, now);
+	c->plan.cooldown_bypass = tp_cooldown_bypass(&g_tpd.dec, c->host, now);
 	c->plan.direct_bad = tp_direct_bad(&g_tpd.dec, c->host, c->fp,
 			c->family == AF_INET6 ? 6 : 4, now);
 	pthread_mutex_unlock(&g_tpd.lock);
@@ -366,6 +369,8 @@ static void	commit(t_conn *c, t_tp_step step, int upstream_fd, int64_t started)
 	{
 		g_tpd.stats.bypassed++;
 		g_tpd.preferred = step.strategy;
+		if (tp_plan_split_upgrade(&c->plan, step))
+			g_tpd.split_since = tpd_now();
 	}
 	pthread_mutex_unlock(&g_tpd.lock);
 	/* this host only works bypassed: keep its QUIC (which carries the
@@ -402,6 +407,7 @@ static void	run_plan(t_conn *c)
 	t_tp_result	r;
 	t_tp_next	next;
 	int64_t		started;
+	int			dpi_like;
 	char		addr[INET6_ADDRSTRLEN];
 
 	started = tpd_now();
@@ -428,20 +434,22 @@ static void	run_plan(t_conn *c)
 		}
 	}
 	tpd_addr_str(&c->original, addr, sizeof(addr));
+	dpi_like = tp_plan_dpi_like(&c->plan);
 	pthread_mutex_lock(&g_tpd.lock);
 	g_tpd.stats.failed++;
 	if (!c->plan.has_manual)
 		tp_decision_failure(&g_tpd.dec, c->host, c->fp,
-			c->family == AF_INET6 ? 6 : 4, tpd_now());
+			c->family == AF_INET6 ? 6 : 4, tpd_now(), dpi_like);
 	pthread_mutex_unlock(&g_tpd.lock);
 	tpd_log("[fail] %s (%s): no attempt got a TLS answer (%zu tried, last: "
-		"%s%s%s); retrying direct-only for %ds", c->host, addr,
+		"%s%s%s); retrying %s for %ds", c->host, addr,
 		c->plan.ntried, c->plan.ntried
 		? tp_result_name(c->plan.results[c->plan.ntried - 1]) : "none",
 		c->plan.ntried && c->plan.results[c->plan.ntried - 1]
 		== TP_RES_CONNECT_FAIL ? " - " : "",
 		c->plan.ntried && c->plan.results[c->plan.ntried - 1]
 		== TP_RES_CONNECT_FAIL ? tpd_connect_error() : "",
+		dpi_like || c->plan.listed ? "bypass-once" : "direct-only",
 		TP_COOLDOWN_SECONDS);
 }
 
@@ -467,7 +475,8 @@ void	tpd_handle_connection(int client_fd, int family)
 	read_client_hello(c);
 	fill_plan(c, tpd_now());
 	if (!c->plan.has_host
-		|| (c->plan.in_cooldown && !c->plan.listed)
+		|| (c->plan.in_cooldown && !c->plan.listed
+			&& !c->plan.cooldown_bypass)
 		|| (c->plan.has_manual && c->plan.manual == STRATEGY_PASS))
 	{
 		pthread_mutex_lock(&g_tpd.lock);

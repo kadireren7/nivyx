@@ -135,8 +135,13 @@ port 1053.
   query that is not in that flow table — they can't be used from the
   network.
 - **Loop prevention:** the service's own sockets bind to local ports
-  45000–45999, which the capture filter excludes (the equivalent of
-  Linux's `SO_MARK`).
+  40000–48999 (below Windows' default dynamic port range), and each
+  port is marked as the service's own when it binds it; a freshly
+  marked port's first packet (TCP SYN, DNS query) passes untouched
+  (the equivalent of Linux's `SO_MARK`). Deciding by the mark rather
+  than the range keeps applications' connections intercepted even if
+  Windows' dynamic port range was widened over 40000–48999 (some
+  "network tweak" tools set 1024–65535).
 - **Fail-open:** diversion belongs to the service's WinDivert handle;
   when the process stops or dies, Windows stops diverting at once.
   The service is restarted automatically after a crash.
