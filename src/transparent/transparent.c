@@ -472,10 +472,36 @@ static void	check_network(void)
 	fp = tpp_network_fingerprint();
 	pthread_mutex_lock(&g_tpd.lock);
 	old = g_tpd.fp;
+	/* No default route (Wi-Fi roaming, a reconnect, sleep): keep the
+	 * last network's profile and state. Flushing everything here made
+	 * every short outage cost a full re-learn once the same network
+	 * came back. */
+	if (fp == NETFP_UNKNOWN && old != NETFP_UNKNOWN)
+	{
+		if (!g_tpd.no_route)
+		{
+			g_tpd.no_route = 1;
+			pthread_mutex_unlock(&g_tpd.lock);
+			tpd_log("[network] no default route; keeping profile %016"
+				PRIx64 " until one appears", old);
+			return ;
+		}
+		pthread_mutex_unlock(&g_tpd.lock);
+		return ;
+	}
+	if (g_tpd.no_route && fp == old)
+	{
+		g_tpd.no_route = 0;
+		pthread_mutex_unlock(&g_tpd.lock);
+		tpd_log("[network] default route back on profile %016" PRIx64, fp);
+		return ;
+	}
+	g_tpd.no_route = 0;
 	if (fp != old)
 	{
 		g_tpd.fp = fp;
 		g_tpd.preferred = STRATEGY_PASS;
+		g_tpd.split_since = 0;
 		tp_decisions_network_changed(&g_tpd.dec);
 	}
 	pthread_mutex_unlock(&g_tpd.lock);

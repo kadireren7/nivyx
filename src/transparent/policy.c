@@ -104,7 +104,7 @@ static t_strategy	stream_strategy(t_strategy s)
  * TLSREC) and the other variant after it. */
 static t_strategy	first_bypass(const t_tp_plan *p)
 {
-	if (p->preferred == STRATEGY_TLSREC_SPLIT)
+	if (p->split_needed || p->preferred == STRATEGY_TLSREC_SPLIT)
 		return (STRATEGY_TLSREC_SPLIT);
 	return (STRATEGY_TLSREC);
 }
@@ -208,7 +208,7 @@ t_tp_next	tp_plan_next(const t_tp_plan *p, t_tp_step *out, int *timeout_ms)
 	{
 		if (p->ntried > 0)
 			return (TP_NEXT_DONE);
-		if (p->listed)
+		if (p->listed || p->cooldown_bypass)
 			return (offer(p, step_of(TP_TARGET_ORIGINAL, first_bypass(p)),
 					out, timeout_ms));
 		return (offer(p, direct, out, timeout_ms));
@@ -228,6 +228,8 @@ t_tp_next	tp_plan_next(const t_tp_plan *p, t_tp_step *out, int *timeout_ms)
 			&& p->trust == TP_TRUST_UNKNOWN)
 			return (TP_NEXT_NEED_DNS);
 		s = normalize(p, p->cached);
+		if (s.strategy == STRATEGY_TLSREC && p->split_needed)
+			s.strategy = STRATEGY_TLSREC_SPLIT;
 		if (!was_tried(p, s, NULL))
 			return (offer(p, s, out, timeout_ms));
 	}
@@ -285,6 +287,42 @@ t_tp_source	tp_plan_source(const t_tp_plan *p)
 	if (p->has_cached && p->ntried <= 1)
 		return (TP_SRC_CACHED);
 	return (TP_SRC_LADDER);
+}
+
+int	tp_plan_dpi_like(const t_tp_plan *p)
+{
+	size_t	i;
+
+	i = 0;
+	while (i < p->ntried)
+	{
+		if (p->results[i] != TP_RES_CONNECT_FAIL
+			&& p->results[i] != TP_RES_SKIPPED)
+			return (1);
+		i++;
+	}
+	return (0);
+}
+
+int	tp_plan_split_upgrade(const t_tp_plan *p, t_tp_step ok)
+{
+	size_t	i;
+
+	if (ok.strategy != STRATEGY_TLSREC_SPLIT)
+		return (0);
+	i = 0;
+	while (i < p->ntried)
+	{
+		if (p->tried[i].target == ok.target
+			&& p->tried[i].strategy == STRATEGY_TLSREC
+			&& (p->results[i] == TP_RES_TIMEOUT
+				|| p->results[i] == TP_RES_RESET
+				|| p->results[i] == TP_RES_CLOSED
+				|| p->results[i] == TP_RES_NOT_TLS))
+			return (1);
+		i++;
+	}
+	return (0);
 }
 
 /* ---- decisions ---- */
@@ -431,7 +469,7 @@ void	tp_decision_success(t_tp_decisions *d, const char *host, uint64_t fp,
 }
 
 void	tp_decision_failure(t_tp_decisions *d, const char *host, uint64_t fp,
-	int family, int64_t now)
+	int family, int64_t now, int dpi_like)
 {
 	t_tp_cooldown	*cd;
 	t_tp_decision	*e;
@@ -460,10 +498,29 @@ void	tp_decision_failure(t_tp_decisions *d, const char *host, uint64_t fp,
 	{
 		snprintf(cd->host, sizeof(cd->host), "%s", host);
 		cd->until = now + TP_COOLDOWN_SECONDS;
+		cd->bypass = dpi_like;
 	}
+	if (!dpi_like)
+		return ;
 	e = find(d, host, fp, family);
 	if (e != NULL)
 		remove_entry(d, e);
+}
+
+int	tp_cooldown_bypass(const t_tp_decisions *d, const char *host,
+	int64_t now)
+{
+	size_t	i;
+
+	i = 0;
+	while (i < TP_COOLDOWN_MAX)
+	{
+		if (d->cooldown[i].host[0] != '\0'
+			&& strcasecmp(d->cooldown[i].host, host) == 0)
+			return (d->cooldown[i].until > now && d->cooldown[i].bypass);
+		i++;
+	}
+	return (0);
 }
 
 int	tp_in_cooldown(const t_tp_decisions *d, const char *host, int64_t now)

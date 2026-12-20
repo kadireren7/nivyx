@@ -88,8 +88,11 @@ static void	log_windivert_error(DWORD err)
  *   kernel.
  * ============================================================ */
 
-#define OWN_PORT_LO 45000
-#define OWN_PORT_HI 45999
+/* Below Windows' default dynamic (ephemeral) port range, 49152-65535,
+ * so applications' own connections never come from these ports. 9000
+ * ports (was 1000): far fewer TIME_WAIT 4-tuple clashes under load. */
+#define OWN_PORT_LO 40000
+#define OWN_PORT_HI 48999
 #define WORKERS 4
 #define FLOW_BUCKETS 4096
 #define FLOW_TCP_IDLE_MS (2 * 3600 * 1000)
@@ -779,14 +782,47 @@ int	tpp_netwatch_drain(void)
 	return (1);
 }
 
-/* The default route's interface and gateway (and the gateway's MAC,
- * which tells apart two networks that both use 192.168.1.1). */
+/* The gateway's MAC address on `luid`, from the neighbor cache only:
+ * this runs on the accept loop, so it must never wait for an ARP
+ * exchange. Returns its length, 0 if unknown right now. */
+static size_t	gateway_mac(const SOCKADDR_INET *gw, NET_LUID luid,
+	uint8_t *mac, size_t mac_size)
+{
+	MIB_IPNET_ROW2	neigh;
+	size_t			n;
+
+	memset(&neigh, 0, sizeof(neigh));
+	neigh.Address = *gw;
+	neigh.InterfaceLuid = luid;
+	if (GetIpNetEntry2(&neigh) != NO_ERROR
+		|| neigh.State == NlnsUnreachable
+		|| neigh.State == NlnsIncomplete
+		|| neigh.PhysicalAddressLength == 0)
+		return (0);
+	n = neigh.PhysicalAddressLength < mac_size
+		? neigh.PhysicalAddressLength : mac_size;
+	memcpy(mac, neigh.PhysicalAddress, n);
+	return (n);
+}
+
+/* The default gateway's address and MAC, which identify the network
+ * (the MAC tells apart two networks that both use 192.168.1.1).
+ * Deliberately NOT the interface: Ethernet and Wi-Fi to the same
+ * router are one network, and should share what was learned on it.
+ * A MAC that can't be read right now is taken from the last reading
+ * for the same gateway address, so a momentarily stale neighbor
+ * entry doesn't look like a different network. */
 uint64_t	tpp_network_fingerprint(void)
 {
+	static uint32_t			last_gw;
+	static uint8_t			last_mac[32];
+	static size_t			last_maclen;
 	MIB_IPFORWARD_ROW2		route;
 	SOCKADDR_INET			dest;
 	SOCKADDR_INET			src;
-	MIB_IPNET_ROW2			neigh;
+	uint8_t					mac[32];
+	size_t					maclen;
+	uint32_t				gw;
 	uint64_t				h;
 	const uint8_t			*p;
 	size_t					i;
@@ -796,24 +832,28 @@ uint64_t	tpp_network_fingerprint(void)
 	dest.Ipv4.sin_addr.s_addr = htonl(0x01010101);
 	if (GetBestRoute2(NULL, 0, NULL, &dest, 0, &route, &src) != NO_ERROR)
 		return (NETFP_UNKNOWN);
+	gw = route.NextHop.Ipv4.sin_addr.s_addr;
+	maclen = gateway_mac(&route.NextHop, route.InterfaceLuid, mac,
+			sizeof(mac));
+	if (maclen == 0 && gw == last_gw && last_maclen > 0)
+	{
+		memcpy(mac, last_mac, last_maclen);
+		maclen = last_maclen;
+	}
+	else if (maclen > 0)
+	{
+		last_gw = gw;
+		memcpy(last_mac, mac, maclen);
+		last_maclen = maclen;
+	}
 	h = 1469598103934665603ULL;
-	p = (const uint8_t *)&route.InterfaceLuid;
-	i = 0;
-	while (i < sizeof(route.InterfaceLuid))
-		h = (h ^ p[i++]) * 1099511628211ULL;
-	p = (const uint8_t *)&route.NextHop.Ipv4.sin_addr;
+	p = (const uint8_t *)&gw;
 	i = 0;
 	while (i < 4)
 		h = (h ^ p[i++]) * 1099511628211ULL;
-	memset(&neigh, 0, sizeof(neigh));
-	neigh.Address = route.NextHop;
-	neigh.InterfaceLuid = route.InterfaceLuid;
-	if (GetIpNetEntry2(&neigh) == NO_ERROR)
-	{
-		i = 0;
-		while (i < neigh.PhysicalAddressLength)
-			h = (h ^ neigh.PhysicalAddress[i++]) * 1099511628211ULL;
-	}
+	i = 0;
+	while (i < maclen)
+		h = (h ^ mac[i++]) * 1099511628211ULL;
 	return (h == NETFP_UNKNOWN ? 1 : h);
 }
 

@@ -135,8 +135,11 @@ port 1053.
   query that is not in that flow table — they can't be used from the
   network.
 - **Loop prevention:** the service's own sockets bind to local ports
-  45000–45999, which the capture filter excludes (the equivalent of
-  Linux's `SO_MARK`).
+  40000–48999 (below Windows' default dynamic port range), which the
+  capture filter excludes (the equivalent of Linux's `SO_MARK`). If the
+  dynamic range was widened to overlap them (some "network tweak"
+  tools set 1024–65535), applications' own connections from those
+  ports are not intercepted; `nivyx doctor` warns about it.
 - **Fail-open:** diversion belongs to the service's WinDivert handle;
   when the process stops or dies, Windows stops diverting at once.
   The service is restarted automatically after a crash.

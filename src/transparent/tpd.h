@@ -39,6 +39,13 @@ typedef struct s_tpd
 	/* last bypass step strategy that carried a connection on this
 	 * network (reset on network change): listed hosts try it first */
 	t_strategy			preferred;
+	/* when (tpd_now) a plain TLSREC was last seen to stop working
+	 * where TLSREC_SPLIT then worked, on this network; 0: never.
+	 * Reset on network change. */
+	int64_t				split_since;
+	/* no default route right now: the fingerprint above is the last
+	 * real one, kept so a short outage forgets nothing */
+	int					no_route;
 	t_tpd_stats			stats;
 	int64_t				started_at;
 	int					ipv6;		/* [::1] listener is up */

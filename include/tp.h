@@ -94,8 +94,11 @@ const char	*tp_source_name(t_tp_source s);
 
 # define TP_MAX_ATTEMPTS 4
 # define TP_CONNECT_TIMEOUT_MS 3000
-/* Wait for the first answer to our ClientHello. */
-# define TP_REPLY_TIMEOUT_MS 4000
+/* Wait for the first answer to our ClientHello. A DPI box that drops
+ * the ClientHello costs exactly this much before the next variant is
+ * tried, so it is kept short; real servers answer within a round trip
+ * or two. */
+# define TP_REPLY_TIMEOUT_MS 3000
 
 /* One connection's attempt plan. Fill the inputs, then alternate
  * tp_plan_next() / tp_plan_record() until tp_plan_next() says DONE or
@@ -109,11 +112,20 @@ typedef struct s_tp_plan
 	/* the bypass that last worked on this network (TLSREC or
 	 * TLSREC_SPLIT; anything else means TLSREC): tried first */
 	t_strategy	preferred;
+	/* on this network a plain TLSREC was seen to stop working where
+	 * TLSREC_SPLIT then worked, more recently than this host's cached
+	 * decision (if any): TLSREC_SPLIT is tried instead of TLSREC, so a
+	 * stale per-host TLSREC entry costs no timeout */
+	int			split_needed;
 	int			has_manual;
 	t_strategy	manual;
 	int			has_cached;
 	t_tp_step	cached;
 	int			in_cooldown;
+	/* the cooldown came from a DPI-like failure (the server accepted
+	 * TCP but never answered the ClientHello): the one attempt it gets
+	 * is a bypass, not DIRECT */
+	int			cooldown_bypass;
 	/* DIRECT to the original address was verified NOT to give a valid
 	 * certificate for the host recently (tp_direct_bad): skip it */
 	int			direct_bad;
@@ -140,15 +152,23 @@ t_tp_next	tp_plan_next(const t_tp_plan *p, t_tp_step *step,
 				int *reply_timeout_ms);
 void		tp_plan_record(t_tp_plan *p, t_tp_step step, t_tp_result r);
 t_tp_source	tp_plan_source(const t_tp_plan *p);
+/* Did any attempt get past TCP connect (i.e. the failure looks like
+ * DPI or the server, not an unreachable destination)? */
+int			tp_plan_dpi_like(const t_tp_plan *p);
+/* `ok` (TLSREC_SPLIT) worked after a plain TLSREC to the same target
+ * failed at the TLS level: the network now needs the split variant. */
+int			tp_plan_split_upgrade(const t_tp_plan *p, t_tp_step ok);
 
 /* ---- per-host decisions ---- */
 
 /* Hosts that failed every attempt are only retried DIRECT-once until
  * this passes, so a dead or fully blocked host doesn't make every
  * connection to it walk the whole ladder again. */
-# define TP_COOLDOWN_SECONDS 60
+# define TP_COOLDOWN_SECONDS 20
 # define TP_COOLDOWN_MAX 64
-# define TP_DECISION_TTL_SECONDS (24 * 3600)
+/* A decision that stops working is dropped on its first failure, so
+ * the TTL only bounds how long an unused one lingers. */
+# define TP_DECISION_TTL_SECONDS (7 * 24 * 3600)
 # define TP_DECISIONS_MAX 2048
 
 typedef struct s_tp_decision
@@ -165,6 +185,7 @@ typedef struct s_tp_cooldown
 {
 	char	host[STRATEGY_DOMAIN_MAX];
 	int64_t	until;
+	int		bypass;		/* DPI-like failure: retry bypassed, not DIRECT */
 }	t_tp_cooldown;
 
 /* "DIRECT to the original address verified bad" marks: exact host,
@@ -209,12 +230,18 @@ t_tp_decision	*tp_decision_lookup(t_tp_decisions *d, const char *host,
 void		tp_decision_success(t_tp_decisions *d, const char *host,
 				uint64_t fp, int family, int64_t now, t_tp_step step);
 
-/* Every attempt failed: starts the host's cooldown and drops its
- * (evidently wrong) decision. */
+/* Every attempt failed: starts the host's cooldown. `dpi_like`
+ * (tp_plan_dpi_like): the decision is evidently wrong and is dropped,
+ * and the cooldown retries bypassed. Otherwise the destination was
+ * simply unreachable (network change, server down): the decision is
+ * kept and the cooldown retries DIRECT. */
 void		tp_decision_failure(t_tp_decisions *d, const char *host,
-				uint64_t fp, int family, int64_t now);
+				uint64_t fp, int family, int64_t now, int dpi_like);
 
 int			tp_in_cooldown(const t_tp_decisions *d, const char *host,
+				int64_t now);
+/* In cooldown from a DPI-like failure. */
+int			tp_cooldown_bypass(const t_tp_decisions *d, const char *host,
 				int64_t now);
 
 void		tp_direct_bad_mark(t_tp_decisions *d, const char *host,

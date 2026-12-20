@@ -133,8 +133,9 @@ driver), DNS-over-HTTPS health, internet reachability, that the binary
 actually supports transparent mode, other known DPI-bypass tools
 (dpi-bypass, GoodbyeDPI, zapret and its `nfqws`/`winws` processes,
 SpoofDPI, ByeDPI, tpws, ciadpi) or a VPN/tunnel interface that might
-also be filtering HTTPS, and stale interception rules left behind
-while the service is stopped.
+also be filtering HTTPS, on Windows whether the dynamic TCP port
+range overlaps the engine's own ports (40000–48999), and stale
+interception rules left behind while the service is stopped.
 
 ## repair
 
