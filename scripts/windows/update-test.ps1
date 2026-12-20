@@ -67,7 +67,9 @@ Restart-Service nivyx
 if (-not (Wait-Ready)) { Die 'not ready after restart' }
 1..3 | ForEach-Object { Fetch 'https://example.com/' | Out-Null }
 $confHash = (Get-FileHash $Conf).Hash
-Pass 'manual rule written'
+# learned decisions exist only once something needed a bypass
+$hadDecisions = Test-Path $Decisions
+Pass "manual rule written (learned decisions file: $(if ($hadDecisions) { 'present' } else { 'none yet' }))"
 
 Step 'nivyx update (the old updater) to the candidate from a local release server'
 $mock = Join-Path $env:TEMP "nivyx-update-$PID"
@@ -109,7 +111,7 @@ if ($now -ne $ver) { Die "installed version is $now, expected $ver" }
 $wd = Get-Service WinDivert -ErrorAction SilentlyContinue
 if (-not $wd -or $wd.Status -ne 'Running') { Die "WinDivert driver is $(if ($wd) { $wd.Status } else { 'missing' }) after the update" }
 if ((Get-FileHash $Conf).Hash -ne $confHash) { Die 'the manual config was modified by the update' }
-if (-not (Test-Path $Decisions)) { Die 'learned decisions file is missing' }
+if ($hadDecisions -and -not (Test-Path $Decisions)) { Die 'the learned decisions file was lost' }
 if (Get-ChildItem $env:ProgramData -Directory -Filter 'nivyx-install-backup-*' -ErrorAction SilentlyContinue) { Die 'an install backup folder was left behind' }
 # a changed nivyx.cmd is swapped in a few seconds after `nivyx update`
 # exits (cmd.exe was reading the old one)
