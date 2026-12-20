@@ -78,8 +78,14 @@ static void	log_windivert_error(DWORD err)
  *   alone. The flow table is also what lets the listeners refuse
  *   anything that was not reflected by us (they listen on the
  *   wildcard address, so the LAN could otherwise reach them).
- * - The daemon's own sockets bind to local ports OWN_PORT_LO..HI,
- *   which the filter excludes: that is our SO_MARK.
+ * - The daemon's own sockets bind to local ports OWN_PORT_LO..HI and
+ *   each bound port is marked with the time it was bound. A packet
+ *   that would start a flow (TCP SYN, first UDP datagram) from a port
+ *   marked within OWN_MARK_MS is ours and left alone: that is our
+ *   SO_MARK. Deciding by the mark, not by the range alone, keeps
+ *   applications' connections intercepted even when Windows' dynamic
+ *   port range was widened over ours (some "tweak" tools set
+ *   1024-65535).
  * - Fail-open: diversion belongs to our WinDivert handle. When the
  *   process exits or dies, the driver stops diverting at once.
  * - QUIC: only long-header (handshake) UDP/443 packets are captured
@@ -88,11 +94,17 @@ static void	log_windivert_error(DWORD err)
  *   kernel.
  * ============================================================ */
 
-/* Below Windows' default dynamic (ephemeral) port range, 49152-65535,
- * so applications' own connections never come from these ports. 9000
- * ports (was 1000): far fewer TIME_WAIT 4-tuple clashes under load. */
+/* Below Windows' default dynamic (ephemeral) port range, 49152-65535.
+ * 9000 ports (was 1000): far fewer TIME_WAIT 4-tuple clashes under
+ * load. Applications may still get these ports if the dynamic range
+ * was widened; own_port() tells ours apart by the bind mark. */
 #define OWN_PORT_LO 40000
 #define OWN_PORT_HI 48999
+#define OWN_PORT_SPAN (OWN_PORT_HI - OWN_PORT_LO + 1)
+/* Each of our sockets sends the packet that starts its flow (TCP SYN
+ * and its retransmissions, or its single DNS query) within the connect
+ * or query timeout of binding: a few seconds. Generous margin. */
+#define OWN_MARK_MS 60000
 #define WORKERS 4
 #define FLOW_BUCKETS 4096
 #define FLOW_TCP_IDLE_MS (2 * 3600 * 1000)
@@ -133,6 +145,8 @@ static t_quic			g_quic[QUIC_MAX];
 static size_t			g_nquic;
 static SRWLOCK			g_quic_lock = SRWLOCK_INIT;
 static volatile LONG	g_own_next;
+/* compat_now_ms() when we bound each own port; 0: never */
+static volatile LONG64	g_own_at[OWN_PORT_SPAN];
 static int				g_notify_rx = -1;
 static int				g_notify_tx = -1;
 static HANDLE			g_route_notify;
@@ -343,12 +357,22 @@ static void	swap_addrs(t_pkt *p)
 	memcpy(p->dst, tmp, n);
 }
 
-static int	own_port(uint16_t port_net)
+/* Bound by us moments ago (see OWN_MARK_MS)? Our sockets keep their
+ * port bound for as long as they live, so no application can be
+ * given the same port while the mark is fresh. Only packets that would
+ * start a flow ask; anything else from our sockets matches no flow and
+ * passes untouched anyway. */
+static int	own_port(uint16_t port_net, int64_t now)
 {
-	int	port;
+	int		port;
+	int64_t	at;
 
 	port = ntohs(port_net);
-	return (port >= OWN_PORT_LO && port <= OWN_PORT_HI);
+	if (port < OWN_PORT_LO || port > OWN_PORT_HI)
+		return (0);
+	at = (int64_t)InterlockedCompareExchange64(&g_own_at[port - OWN_PORT_LO],
+			0, 0);
+	return (at != 0 && now >= at && now - at < OWN_MARK_MS);
 }
 
 /* Returns 1 to send the (possibly rewritten) packet, 0 to drop it. */
@@ -395,7 +419,7 @@ static int	handle(t_pkt *p, WINDIVERT_ADDRESS *addr, int64_t now)
 		return (!(p->payload_len > 0 && p->payload[0] >= 0xC0
 				&& quic_blocked(p->family, p->dst, now)));
 	/* 3) the application's traffic to 443 / 53 */
-	if (own_port(sport))
+	if (own_port(sport, now))
 		return (1);
 	svc = ntohs(dport);
 	if (svc == 443 && proto == IPPROTO_TCP)
@@ -509,7 +533,7 @@ int	tpp_init(void)
 	/* a restarted service must not reuse the local ports (and so the
 	 * 4-tuples, possibly still in TIME_WAIT) its predecessor just used */
 	g_own_next = (LONG)((GetTickCount64() ^ ((uint64_t)GetCurrentProcessId()
-					* 2654435761u)) % (OWN_PORT_HI - OWN_PORT_LO + 1));
+					* 2654435761u)) % OWN_PORT_SPAN);
 	notify_setup();
 	if (g_notify_tx >= 0)
 		NotifyRouteChange2(AF_UNSPEC, on_route_change, NULL, FALSE,
@@ -733,8 +757,8 @@ int	tpp_dns_peer_ok(const struct sockaddr *peer, socklen_t len, int tcp)
 	return (f != NULL);
 }
 
-/* Our own sockets come from OWN_PORT_LO..HI, which the filter lets
- * pass untouched. */
+/* Our own sockets come from OWN_PORT_LO..HI, marked as ours when
+ * bound (own_port), so their packets pass untouched. */
 int	tpp_prepare_socket(int fd, int family)
 {
 	struct sockaddr_storage	ss;
@@ -746,7 +770,7 @@ int	tpp_prepare_socket(int fd, int family)
 	while (tries++ < 64)
 	{
 		port = OWN_PORT_LO + (int)((unsigned long)InterlockedIncrement(
-					&g_own_next) % (OWN_PORT_HI - OWN_PORT_LO + 1));
+					&g_own_next) % OWN_PORT_SPAN);
 		memset(&ss, 0, sizeof(ss));
 		if (family == AF_INET6)
 		{
@@ -761,7 +785,13 @@ int	tpp_prepare_socket(int fd, int family)
 			len = sizeof(struct sockaddr_in);
 		}
 		if (bind((SOCKET)fd, (struct sockaddr *)&ss, len) == 0)
+		{
+			/* marked only once the port is really ours: a failed bind
+			 * means someone else holds it, and its traffic is not ours */
+			InterlockedExchange64(&g_own_at[port - OWN_PORT_LO],
+				(LONG64)compat_now_ms());
 			return (0);
+		}
 	}
 	return (-1);
 }

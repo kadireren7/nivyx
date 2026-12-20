@@ -734,21 +734,6 @@ function Doctor-Vpn {
     }
 }
 
-function Doctor-Ports {
-    # The engine's own sockets use local ports 40000-48999, which the
-    # capture skips (loop prevention). If Windows' dynamic port range
-    # overlaps them, some application connections are skipped too.
-    $out = netsh int ipv4 show dynamicport tcp 2>$null | Out-String
-    $nums = @([regex]::Matches($out, '\d+') | ForEach-Object { [int]$_.Value })
-    if ($nums.Count -lt 2) { Check WARN 'ports: could not read the dynamic TCP port range'; return }
-    $start = $nums[0]; $end = $nums[0] + $nums[1] - 1
-    if ($start -le 48999 -and $end -ge 40000) {
-        Check WARN "ports: Windows dynamic TCP port range $start-$end overlaps Nivyx's own ports 40000-48999 - some connections skip the bypass; restore the default as Administrator: netsh int ipv4 set dynamicport tcp start=49152 num=16384 (and the same with ipv6)"
-    } else {
-        Check PASS "ports: dynamic TCP port range $start-$end does not overlap Nivyx's own ports"
-    }
-}
-
 function Doctor-Stale {
     $svc = Get-Service $Service -ErrorAction SilentlyContinue
     $wd = Get-Service WinDivert -ErrorAction SilentlyContinue
@@ -771,7 +756,6 @@ function Invoke-Doctor {
     Doctor-Bypass
     Doctor-Conflicts
     Doctor-Vpn
-    Doctor-Ports
     Doctor-Stale
     Write-Host ''
     if ($script:DoctorFailed) {
@@ -835,7 +819,6 @@ function Invoke-SupportBundle([string]$OutFile) {
             Doctor-Bypass
             Doctor-Conflicts
             Doctor-Vpn
-            Doctor-Ports
             Doctor-Stale
         } *>&1 | Out-String
     } finally {
