@@ -53,6 +53,11 @@ static void	log_windivert_error(DWORD err)
 			why = "the WinDivert driver service is being removed; reboot "
 				"and start Nivyx again";
 			break ;
+		case ERROR_NO_SUCH_DEVICE:
+			why = "the WinDivert driver is stuck unloading (sc query "
+				"WinDivert: STOP_PENDING); restart Windows and start "
+				"Nivyx again";
+			break ;
 		default:
 			why = "see the error code";
 			break ;

@@ -460,6 +460,8 @@ jobs:
           - { tag: v2.4.0, test: upgrade }
           - { tag: v2.2.2, test: update-compat }
           - { tag: v2.4.0, test: update-compat }
+          - { tag: v2.4.1, test: update }
+          - { tag: v2.5.0, test: update }
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -486,3 +488,7 @@ jobs:
         if: matrix.test == 'update-compat'
         shell: pwsh
         run: ./scripts/windows/update-compat-test.ps1 -OldPackage old/nivyx-windows-x86_64 -NewPackage candidate
+      - name: nivyx update from ${{ matrix.tag }} installs the candidate (real WinDivert, Administrator)
+        if: matrix.test == 'update'
+        shell: pwsh
+        run: ./scripts/windows/update-test.ps1 -OldPackage old/nivyx-windows-x86_64 -NewPackage candidate
