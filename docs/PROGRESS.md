@@ -402,3 +402,30 @@ checks of every package top level).
 
 Not verified locally: PowerShell scripts (no pwsh here) and every
 root/admin path on all platforms; CI is the first real run.
+
+## v2.5.0: faster re-learning, steadier network profile (2026-12-21)
+
+Field logs from one Windows machine (3 days, ~41k flows, Turkey) showed
+intermittent hangs with a healthy service: a learned `tlsrec` went stale
+where `tlsrec-split` still worked, and each host paid a reply timeout
+before re-learning; Ethernet and Wi-Fi to the same router were separate
+profiles (5 profiles for one router) and "no default route" moments
+flushed all state; failed hosts went DIRECT-only for 60 s; the machine's
+dynamic TCP port range had been widened to 1024-65534 over the engine's
+own-port range.
+
+Changes (PR #9): network-wide upgrade to `tlsrec-split` once `tlsrec` is
+seen failing where the split works; DPI-like failures cool down with one
+bypass attempt (20 s, was 60 s DIRECT-only); connect-fail-only failures
+keep the decision; reply timeout 3000 ms (was 4000); decision TTL 7 days
+(was 24 h); Windows fingerprint = gateway address + gateway MAC (no
+interface; last MAC reused for the same gateway); no-route moments keep
+the profile (all platforms); Windows own ports 40000-48999 (was
+45000-45999), recognized by a bind-time mark instead of the range.
+Linux and macOS fingerprints unchanged (still include the interface).
+
+Validation: unit tests (incl. ASan+UBSan for test_transparent) locally
+in WSL; build 50681122445 33/33 including Windows install/upgrade/update
+with the real WinDivert driver. Not yet field-tested against real ISP
+DPI with this build. Windows decisions are re-learned once after the
+update (fingerprint changed).
