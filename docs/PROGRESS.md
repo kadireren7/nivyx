@@ -429,3 +429,27 @@ in WSL; build 50681122445 33/33 including Windows install/upgrade/update
 with the real WinDivert driver. Not yet field-tested against real ISP
 DPI with this build. Windows decisions are re-learned once after the
 update (fingerprint changed).
+
+## v2.5.1: Windows update fix (2026-12-21)
+
+On the maintainer's PC, `nivyx update` 2.4.1 -> 2.5.0 failed: the
+installer stopped the old service and then ran `sc stop WinDivert`; the
+driver hung in STOP_PENDING (no process held a handle), the new engine's
+WinDivertOpen failed with 433 (ERROR_NO_SUCH_DEVICE), the rollback could
+not overwrite the locked WinDivert64.sys, the installer exited 5, and the
+service was left removed (fail-open). Only a restart clears the hung
+driver. CI never covered `nivyx update` from a same-layout release
+(v2.4.1+), and clean runners unload the driver fine.
+
+Fix: the installer unloads the driver only when the package's WinDivert
+files differ from the installed ones (they are unmodified upstream files,
+identical between releases) or when moving over a dpi-proxy install;
+otherwise the new engine reuses the loaded driver, as `nivyx restart`
+always did. A driver still STOP_PENDING after 30 s stops the install
+with a "restart Windows" message; rollback copies back only changed
+files. The engine logs 433 as "driver stuck unloading; restart Windows".
+New test scripts/windows/update-test.ps1: the old release's own
+`nivyx update` installs the candidate from a local mock release server
+(build.yml: from v2.4.1 and v2.5.0; release.yml: from v2.5.0 with the
+exact final zip), checking version, WinDivert Running, config, state,
+HTTPS and no leftover backup.

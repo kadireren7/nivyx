@@ -160,7 +160,7 @@ installer. Exit status 1 if something remains that it cannot fix.
 ```
 $ nivyx update --check
 Current: 2.2.0
-Latest:  2.5.0
+Latest:  2.5.1
 Update available.
 ```
 

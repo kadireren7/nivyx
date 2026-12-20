@@ -200,6 +200,16 @@ jobs:
       - name: the v2.4.0 updater (as released) refuses the final zip safely
         shell: pwsh
         run: ./scripts/windows/update-compat-test.ps1 -OldPackage old/nivyx-windows-x86_64 -NewPackage final/nivyx-windows-x86_64 -NewZip release/nivyx-windows-x86_64.zip
+      - name: nivyx update from v2.5.0 (as released) installs the final zip
+        shell: pwsh
+        run: |
+          $base = 'https://github.com/kadireren7/nivyx/releases/download/v2.5.0'
+          Invoke-WebRequest "$base/nivyx-windows-x86_64.zip" -OutFile prev.zip
+          Invoke-WebRequest "$base/SHA256SUMS" -OutFile PREVSUMS
+          $want = (Select-String -Path PREVSUMS -Pattern 'nivyx-windows-x86_64.zip').Line.Split(' ')[0].ToLower()
+          if ((Get-FileHash prev.zip -Algorithm SHA256).Hash.ToLower() -ne $want) { throw 'v2.5.0 zip checksum mismatch' }
+          Expand-Archive prev.zip -DestinationPath prev
+          ./scripts/windows/update-test.ps1 -OldPackage prev/nivyx-windows-x86_64 -NewPackage final/nivyx-windows-x86_64 -NewZip release/nivyx-windows-x86_64.zip
 
   provenance:
     # signed build provenance for every release file, then verified

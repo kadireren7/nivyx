@@ -133,6 +133,44 @@ function Stop-WinDivertDriver {
     }
 }
 
+# Do the WinDivert files in $dir differ from the installed ones? They are
+# shipped unmodified and normally identical between releases; then the
+# loaded driver is simply reused. Unloading it is avoided whenever
+# possible: on some machines an unload never completes (the driver stays
+# STOP_PENDING until Windows restarts), and while it hangs no program can
+# open WinDivert at all.
+function Test-WinDivertChanged([string]$dir) {
+    foreach ($f in 'WinDivert.dll', 'WinDivert64.sys') {
+        $a = Join-Path $dir $f
+        $b = Join-Path $InstDir $f
+        if (-not (Test-Path $b)) { return $true }
+        if ((Get-Sha256Of $a) -ne (Get-Sha256Of $b)) { return $true }
+    }
+    return $false
+}
+
+# Waits (up to 30 s) for a WinDivert driver that is still unloading. One
+# that never finishes can only be cleared by restarting Windows.
+function Wait-WinDivertSettled {
+    foreach ($i in 1..60) {
+        $wd = Get-Service WinDivert -ErrorAction SilentlyContinue
+        if (-not $wd -or $wd.Status -ne 'StopPending') { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+$RestartHint = 'the WinDivert driver is stuck unloading (STOP_PENDING) and cannot be used until Windows restarts: restart Windows, then run Install Nivyx.cmd again (networking works normally meanwhile)'
+
+# Copies $fromDir's files into $toDir, skipping those already identical
+# (a still-loaded WinDivert64.sys cannot be overwritten, and need not be).
+function Copy-ChangedFiles([string]$fromDir, [string]$toDir) {
+    foreach ($f in Get-ChildItem $fromDir -File) {
+        $to = Join-Path $toDir $f.Name
+        if ((Test-Path $to) -and ((Get-Sha256Of $f.FullName) -eq (Get-Sha256Of $to))) { continue }
+        Copy-Item $f.FullName $to -Force -ErrorAction Stop
+    }
+}
+
 function Remove-ServiceIfPresent([string]$name) {
     if (Get-Service $name -ErrorAction SilentlyContinue) {
         Stop-Service $name -Force -ErrorAction SilentlyContinue
@@ -190,9 +228,16 @@ try {
     Remove-ServiceIfPresent $OldService
     Get-NetFirewallRule -Name $OldService -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     # The WinDivert driver stays loaded after our service stops and keeps
-    # WinDivert64.sys locked, which would make an upgrade fail halfway.
-    # Unload it unless another WinDivert-based tool is using it.
-    Stop-WinDivertDriver
+    # WinDivert64.sys locked. Unload it (unless another WinDivert-based
+    # tool is using it) only when the new package's WinDivert files differ,
+    # or when moving over an older installation whose driver lives in
+    # another folder; otherwise the new engine reuses the loaded driver.
+    if ($legacyService -or (Test-WinDivertChanged $from)) {
+        Stop-WinDivertDriver
+    } else {
+        Log '  WinDivert unchanged: the loaded driver is reused'
+    }
+    if (-not (Wait-WinDivertSettled)) { throw $RestartHint }
 
     Log "[3/6] Installing files to $InstDir ..."
     New-Item -ItemType Directory -Force -Path $InstDir, $DataDir | Out-Null
@@ -248,6 +293,7 @@ try {
     Set-MachinePath $InstDir $OldInstDir
 
     Log '[5/6] Creating and starting the service...'
+    if (-not (Wait-WinDivertSettled)) { throw $RestartHint }
     Register-EngineService $Service $exe 'Nivyx (automatic DPI bypass)'
     Remove-Item $StatusFile -ErrorAction SilentlyContinue
     Start-Service $Service
@@ -284,8 +330,8 @@ catch {
         Fail 'putting the previous version back'
         $restored = $false
         try {
-            Stop-WinDivertDriver
-            Copy-Item (Join-Path $backup '*') $InstDir -Recurse -Force -ErrorAction Stop
+            if (-not (Wait-WinDivertSettled)) { throw $RestartHint }
+            Copy-ChangedFiles $backup $InstDir
             Register-EngineService $Service (Join-Path $InstDir $EngineName) 'Nivyx (automatic DPI bypass)'
             Remove-Item $StatusFile -ErrorAction SilentlyContinue
             Start-Service $Service
