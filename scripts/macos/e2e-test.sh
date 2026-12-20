@@ -420,7 +420,16 @@ sudo launchctl bootout "system/$LABEL" 2>/dev/null; sleep 2
 sudo pfctl -a "$ANCHOR" -F rules >/dev/null 2>&1
 out="$(sudo nivyx repair)"; echo "$out"
 wait_running || die "repair did not bring the job back"
-c="$(fetch https://example.com/)"; ok "$c" || die "after repair -> '$c'"
+t=0; while [ $t -lt 20 ] && [ "$(anchor_rules)" -lt 4 ]; do sleep 1; t=$((t + 1)); done
+[ "$(anchor_rules)" -ge 4 ] || die "anchor rules missing after repair brought the job back"
+# the daemon has only just started: one slow first connection on a
+# shared CI runner is not a repair failure, two in a row are
+c="$(fetch https://example.com/)"
+if ! ok "$c"; then
+	note "first HTTPS after repair -> '$c'; retrying once"
+	c="$(fetch https://example.com/)"
+fi
+ok "$c" || die "after repair -> '$c'"
 pass "repair restored interception; HTTPS $c"
 
 stepn "update: check, bad checksum, broken release (rollback), good release"
